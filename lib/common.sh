@@ -196,17 +196,63 @@ detect_pkg_manager() {
   log_info "Detected package manager: ${PKG_MGR}"
 }
 
+_is_pkg_installed() {
+  local pkg="$1"
+  case "$PKG_MGR" in
+    apt)         dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed" ;;
+    dnf|yum|zypper) rpm -q "$pkg" >/dev/null 2>&1 ;;
+    pacman)      pacman -Q "$pkg" >/dev/null 2>&1 ;;
+    *)           return 1 ;;
+  esac
+}
+
+_apt_update_with_retry() {
+  local attempt max_attempts=3
+  local apt_opts=(
+    -o Acquire::Retries=3
+    -o Acquire::http::No-Cache=true
+    -o Acquire::https::No-Cache=true
+    -o Acquire::BrokenProxy=true
+  )
+
+  for (( attempt=1; attempt<=max_attempts; attempt++ )); do
+    if DEBIAN_FRONTEND=noninteractive apt-get update -qq "${apt_opts[@]}"; then
+      return 0
+    fi
+    if (( attempt < max_attempts )); then
+      log_warn "apt-get update failed (attempt ${attempt}/${max_attempts}, possible mirror sync); clearing stale apt lists and retrying in 5s..."
+      rm -rf /var/lib/apt/lists/*
+      sleep 5
+    fi
+  done
+
+  die "apt-get update failed after ${max_attempts} attempts. The APT mirror may still be syncing or unreachable."
+}
+
 pkg_install() {
-  local packages=("$@")
-  [[ ${#packages[@]} -gt 0 ]] || return 0
+  local requested=("$@")
+  local packages=() pkg
+  for pkg in "${requested[@]}"; do
+    if ! _is_pkg_installed "$pkg"; then
+      packages+=("$pkg")
+    fi
+  done
+
+  if [[ ${#packages[@]} -eq 0 ]]; then
+    return 0
+  fi
 
   case "$PKG_MGR" in
     apt)
       if [[ "$_APT_UPDATED" -eq 0 ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get update -qq
+        _apt_update_with_retry
         _APT_UPDATED=1
       fi
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}"
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        -o Acquire::Retries=3 \
+        -o Acquire::http::No-Cache=true \
+        -o Acquire::https::No-Cache=true \
+        "${packages[@]}"
       ;;
     dnf)
       dnf install -y -q "${packages[@]}"
@@ -224,21 +270,8 @@ pkg_install() {
 }
 
 install_base_packages() {
-  log_info "Installing base system dependencies..."
-  case "$PKG_MGR" in
-    apt)
-      pkg_install curl ca-certificates fontconfig git unzip openssl
-      ;;
-    dnf|yum)
-      pkg_install curl ca-certificates fontconfig git unzip openssl
-      ;;
-    zypper)
-      pkg_install curl ca-certificates fontconfig git unzip openssl
-      ;;
-    pacman)
-      pkg_install curl ca-certificates fontconfig git unzip openssl
-      ;;
-  esac
+  log_info "Checking/installing base system dependencies..."
+  pkg_install curl ca-certificates fontconfig git unzip openssl
 }
 
 install_ldap_client_tools() {
