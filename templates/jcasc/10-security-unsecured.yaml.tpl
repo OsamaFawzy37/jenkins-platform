@@ -1,0 +1,3 @@
+jenkins:
+  authorizationStrategy: "unsecured"
+

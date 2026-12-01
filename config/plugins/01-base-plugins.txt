@@ -1,0 +1,35 @@
+# ==============================================================================
+# Layer 1: Core & Production-Essential Jenkins Plugins
+# Resolved with transitive dependencies by jenkins-plugin-manager.
+# ==============================================================================
+
+# Configuration & Security
+configuration-as-code
+matrix-auth
+authorize-project
+credentials
+credentials-binding
+ssh-credentials
+antisamy-markup-formatter
+
+# Pipelines & Workflows
+workflow-aggregator
+pipeline-stage-view
+pipeline-utility-steps
+ws-cleanup
+timestamper
+ansicolor
+build-timeout
+job-dsl
+
+# SCM & Agents
+git
+github-branch-source
+ssh-slaves
+ssh-agent
+
+# Observability & Operations
+metrics
+prometheus
+support-core
+

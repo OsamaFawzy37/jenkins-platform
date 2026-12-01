@@ -1,0 +1,9 @@
+# ==============================================================================
+# Layer 2: OpenLDAP Authentication, RBAC & Audit Plugins
+# Installed on top of Layer 1 plugins.
+# ==============================================================================
+
+ldap
+role-strategy
+audit-trail
+
