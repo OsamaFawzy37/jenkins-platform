@@ -602,23 +602,27 @@ install_plugins_from_file() {
 
   ensure_plugin_manager
 
-  local filtered_file
-  filtered_file="$(mktemp)"
+  local tmp_dir filtered_file
+  tmp_dir="$(mktemp -d)"
+  filtered_file="${tmp_dir}/plugins.txt"
   grep -Ev '^[[:space:]]*(#|$)' "$plugin_list_file" > "$filtered_file" || true
 
   if [[ ! -s "$filtered_file" ]]; then
-    rm -f "$filtered_file"
+    rm -rf "$tmp_dir"
     log_info "No plugins listed in ${plugin_list_file}; skipping."
     return 0
   fi
 
   log_info "Installing plugins from $(basename "$plugin_list_file")..."
-  "$JAVA_BIN" -jar "${JENKINS_OPT_DIR}/jenkins-plugin-manager.jar" \
+  if ! "$JAVA_BIN" -jar "${JENKINS_OPT_DIR}/jenkins-plugin-manager.jar" \
     --war "${JENKINS_OPT_DIR}/jenkins.war" \
     --plugin-download-directory "${JENKINS_HOME}/plugins" \
-    --plugin-file "$filtered_file"
+    --plugin-file "$filtered_file"; then
+    rm -rf "$tmp_dir"
+    die "Failed to install plugins from $(basename "$plugin_list_file")."
+  fi
 
-  rm -f "$filtered_file"
+  rm -rf "$tmp_dir"
   chown -R "${JENKINS_USER}:${JENKINS_GROUP}" "${JENKINS_HOME}/plugins"
   log_ok "Plugins from $(basename "$plugin_list_file") installed."
 }
