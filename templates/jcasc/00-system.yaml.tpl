@@ -7,8 +7,7 @@ jenkins:
   quietPeriod: 5
   slaveAgentPort: __JENKINS_AGENT_PORT__
   crumbIssuer:
-    standard:
-      excludeClientIPFromCrumb: false
+    standard: {}
 
 unclassified:
   location:

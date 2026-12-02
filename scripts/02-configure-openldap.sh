@@ -96,6 +96,10 @@ validate_ldap_inputs() {
   if [[ -z "$LDAP_ADMIN_GROUPS" && -z "$LDAP_ADMIN_USERS" ]]; then
     die "At least one of LDAP_ADMIN_GROUPS or LDAP_ADMIN_USERS must be set to prevent admin lockout."
   fi
+
+  if [[ "$LDAP_EMAIL_ATTR" == *"@"* ]]; then
+    log_warn "LDAP_EMAIL_ATTR='${LDAP_EMAIL_ATTR}' looks like an email address rather than an LDAP attribute name (usually 'mail')."
+  fi
 }
 
 find_jvm_cacerts() {
@@ -183,6 +187,26 @@ test_openldap_connectivity() {
   fi
 
   log_ok "OpenLDAP bind and rootDN query succeeded."
+
+  local user_search_dn="$LDAP_ROOT_DN"
+  if [[ -n "$LDAP_USER_SEARCH_BASE" ]]; then
+    user_search_dn="${LDAP_USER_SEARCH_BASE},${LDAP_ROOT_DN}"
+  fi
+
+  local sample_users=""
+  if ! sample_users="$(env ${tls_env[@]+"${tls_env[@]}"} ldapsearch -LLL -o nettimeout=10 \
+    -H "$LDAP_SERVER" \
+    -D "$LDAP_MANAGER_DN" \
+    -w "$LDAP_MANAGER_PASSWORD" \
+    -b "$user_search_dn" \
+    -s sub -z 5 "(|(uid=*)(cn=*))" dn 2>&1)"; then
+    log_warn "LDAP user search base '${user_search_dn}' query failed: ${sample_users}"
+    log_warn "Check LDAP_USER_SEARCH_BASE (leave empty \"\" to search all of ${LDAP_ROOT_DN})."
+  elif ! printf '%s\n' "$sample_users" | grep -q '^dn: '; then
+    log_warn "No user entries found under '${user_search_dn}'. Users will not be able to log in unless LDAP_USER_SEARCH_BASE matches where your users live."
+  else
+    log_ok "Verified user entries exist under '${user_search_dn}'."
+  fi
 }
 
 build_matrix_entries_yaml() {

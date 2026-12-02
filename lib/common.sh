@@ -39,33 +39,65 @@ load_env_file_preserving_caller() {
   local env_file="$1"
   [[ -f "$env_file" ]] || return 0
 
-  local line key val
+  log_info "Loading configuration from ${env_file}"
+
+  local clean_env
+  clean_env="$(mktemp)"
+  tr -d '\r' < "$env_file" > "$clean_env"
+
+  if ! bash -n "$clean_env" 2>&1; then
+    rm -f "$clean_env"
+    die "Syntax error in config file: ${env_file}"
+  fi
+
+  local line key keys=()
   while IFS= read -r line || [[ -n "$line" ]]; do
-    # Trim leading whitespace and skip comments/empty lines
     line="${line#"${line%%[![:space:]]*}"}"
     [[ -z "$line" || "$line" == \#* ]] && continue
     [[ "$line" == *=* ]] || continue
-
     key="${line%%=*}"
     key="${key%"${key##*[![:space:]]}"}"
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-
-    # Strip inline comments outside quotes by evaluating safely in isolated subshell
     if [[ -z "${!key+x}" ]]; then
-      val="$(
-        set -a
-        # shellcheck disable=SC1090
-        source "$env_file" >/dev/null 2>&1 || true
-        printf '%s' "${!key-}"
-      )"
-      export "$key=$val"
+      keys+=("$key")
     fi
-  done < "$env_file"
+  done < "$clean_env"
+
+  if [[ ${#keys[@]} -gt 0 ]]; then
+    local val
+    while IFS= read -r -d '' key && IFS= read -r -d '' val; do
+      export "$key=$val"
+    done < <(
+      set -a
+      # shellcheck disable=SC1090
+      source "$clean_env"
+      for key in "${keys[@]}"; do
+        printf '%s\0%s\0' "$key" "${!key-}"
+      done
+    )
+  fi
+
+  rm -f "$clean_env"
 }
 
 init_platform_defaults() {
-  local custom_env="${1:-${PLATFORM_ENV_FILE:-${PLATFORM_ROOT}/config/platform.env}}"
-  load_env_file_preserving_caller "$custom_env"
+  local explicit_env="${1:-${PLATFORM_ENV_FILE:-}}"
+  local resolved_env=""
+
+  if [[ -n "$explicit_env" ]]; then
+    [[ -f "$explicit_env" ]] || die "Specified config file not found: ${explicit_env}"
+    resolved_env="$explicit_env"
+  elif [[ -f "${PLATFORM_ROOT}/config/platform.env" ]]; then
+    resolved_env="${PLATFORM_ROOT}/config/platform.env"
+  elif [[ -f "${PLATFORM_ROOT}/platform.env" ]]; then
+    resolved_env="${PLATFORM_ROOT}/platform.env"
+  fi
+
+  if [[ -n "$resolved_env" ]]; then
+    load_env_file_preserving_caller "$resolved_env"
+  else
+    log_warn "No config/platform.env found; using CLI flags, environment variables, and defaults."
+  fi
 
   export JENKINS_VERSION="${JENKINS_VERSION:-latest}"
   export PLUGIN_MANAGER_VERSION="${PLUGIN_MANAGER_VERSION:-2.13.2}"
@@ -635,9 +667,10 @@ install_plugins_from_file() {
 
   ensure_plugin_manager
 
-  local tmp_dir filtered_file
+  local tmp_dir filtered_file log_file
   tmp_dir="$(mktemp -d)"
   filtered_file="${tmp_dir}/plugins.txt"
+  log_file="${tmp_dir}/plugin-manager.log"
   grep -Ev '^[[:space:]]*(#|$)' "$plugin_list_file" > "$filtered_file" || true
 
   if [[ ! -s "$filtered_file" ]]; then
@@ -646,15 +679,37 @@ install_plugins_from_file() {
     return 0
   fi
 
-  log_info "Installing plugins from $(basename "$plugin_list_file")..."
-  if ! "$JAVA_BIN" -jar "${JENKINS_OPT_DIR}/jenkins-plugin-manager.jar" \
-    --war "${JENKINS_OPT_DIR}/jenkins.war" \
-    --plugin-download-directory "${JENKINS_HOME}/plugins" \
-    --plugin-file "$filtered_file"; then
+  local attempt max_attempts=3 success="false"
+  for (( attempt=1; attempt<=max_attempts; attempt++ )); do
+    log_info "Installing plugins from $(basename "$plugin_list_file") (attempt ${attempt}/${max_attempts})..."
+    # Unset JENKINS_VERSION for plugin-manager so it reads the exact core version from --war
+    # instead of treating JENKINS_VERSION="latest" as a literal version string.
+    if env -u JENKINS_VERSION "$JAVA_BIN" -jar "${JENKINS_OPT_DIR}/jenkins-plugin-manager.jar" \
+      --war "${JENKINS_OPT_DIR}/jenkins.war" \
+      --plugin-download-directory "${JENKINS_HOME}/plugins" \
+      --plugin-file "$filtered_file" 2>&1 | tee "$log_file"; then
+      success="true"
+      break
+    fi
+
+    if (( attempt < max_attempts )); then
+      log_warn "Plugin installation attempt ${attempt}/${max_attempts} failed; clearing plugin-manager cache and retrying in 5s..."
+      tail -n 15 "$log_file" >&2 || true
+      rm -rf "${HOME}/.cache/jenkins-plugin-management-cli"
+      sleep 5
+    fi
+  done
+
+  if [[ "$success" != "true" ]]; then
+    log_error "Plugin manager output (last 30 lines):"
+    tail -n 30 "$log_file" >&2 || true
     rm -rf "$tmp_dir"
-    die "Failed to install plugins from $(basename "$plugin_list_file")."
+    die "Failed to install plugins from $(basename "$plugin_list_file") after ${max_attempts} attempts."
   fi
 
+  if [[ -d "$JENKINS_LOG_DIR" && -w "$JENKINS_LOG_DIR" ]]; then
+    cp "$log_file" "${JENKINS_LOG_DIR}/plugin-install-$(basename "$plugin_list_file" .txt).log" || true
+  fi
   rm -rf "$tmp_dir"
   chown -R "${JENKINS_USER}:${JENKINS_GROUP}" "${JENKINS_HOME}/plugins"
   log_ok "Plugins from $(basename "$plugin_list_file") installed."
